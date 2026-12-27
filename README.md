@@ -31,7 +31,7 @@ You need:
 In Claude Code in a terminal, type these one at a time:
 
 ```
-/plugin marketplace add OWNER/maestro
+/plugin marketplace add NischithHiriyur/Maestro
 /plugin install maestro@maestro
 ```
 
