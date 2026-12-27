@@ -1,0 +1,7 @@
+tests/results/
+node_modules/
+.claude/settings.local.json
+.claude-plugin/types/
+.DS_Store
+Thumbs.db
+desktop.ini

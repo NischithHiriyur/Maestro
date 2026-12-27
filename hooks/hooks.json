@@ -1,0 +1,23 @@
+{
+  "modules": [
+    "./register.tsx"
+  ],
+  "hooks": {
+    "SessionStart": [
+      {
+        "matcher": "startup",
+        "hooks": [
+          {
+            "type": "command",
+            "command": "node",
+            "args": [
+              "${CLAUDE_PLUGIN_ROOT}/scripts/maestro.mjs",
+              "remind"
+            ],
+            "timeout": 10
+          }
+        ]
+      }
+    ]
+  }
+}

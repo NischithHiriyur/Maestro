@@ -1,0 +1,20 @@
+{
+  "name": "maestro",
+  "displayName": "Maestro",
+  "version": "0.1.0",
+  "description": "Learn any subject with Claude. It asks before it tells, draws figures in the desktop app chat that hide results until you answer, and brings ideas back for review on later days.",
+  "author": { "name": "Maestro contributors" },
+  "license": "MIT",
+  "keywords": [
+    "learning",
+    "teaching",
+    "tutor",
+    "study",
+    "spaced-repetition",
+    "active-recall",
+    "socratic-method",
+    "education",
+    "interactive-figures"
+  ],
+  "types": "./types/index.d.ts"
+}

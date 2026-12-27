@@ -1,0 +1,8 @@
+{
+  "name": "maestro",
+  "description": "Maestro, a Claude Code plugin for learning any subject",
+  "owner": { "name": "Maestro contributors" },
+  "plugins": [
+    { "name": "maestro", "source": "./", "description": "Learn any subject with Claude. It asks before it tells, draws figures in the desktop app chat that hide results until you answer, and brings ideas back for review on later days." }
+  ]
+}
