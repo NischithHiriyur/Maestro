@@ -1,5 +1,5 @@
 // Graph: predict the curve or the bars, then compare with the real ones.
-import { formula, number, tidy } from '../formula'
+import { clean, formula, number, onlyWhole, tidy, wholeNumbers } from '../formula'
 import { chart, COLORS } from '../svg'
 import type { Axis, Line, Stat } from '../svg'
 import { fail, isObject, list, num, objects, text } from './board'
@@ -26,10 +26,11 @@ const named = (a: unknown): Axis | undefined => {
 /** The average, and which bars are highest and lowest. */
 function summary(x: Axis, s: Series): { level: { at: number; label: string }; stats: Stat[] } {
   const values = s.points.map(p => p[1])
-  const mean = values.reduce((a, b) => a + b, 0) / values.length
+  const total = (list: number[]) => list.reduce((a, b) => a + b, 0)
+  const mean = clean(total(values), total(values.map(Math.abs))) / values.length
   const which = (v: number) => {
     const at = x.names!.filter((_, i) => values[i] === v)
-    return at.length > 2 ? tidy(v) : `${tidy(v)} — ${at.join(', ')}`
+    return at.length > 2 ? String(v) : `${v} — ${at.join(', ')}`
   }
   return {
     level: { at: mean, label: `Average (${tidy(mean)})` },
@@ -38,7 +39,7 @@ function summary(x: Axis, s: Series): { level: { at: number; label: string }; st
 }
 /** The height of a line at x, read between its points. */
 const read = (s: Series, x: number): number => {
-  const i = s.points.findIndex(p => p[0] >= x - 1e-9)
+  const i = s.points.findIndex(p => p[0] >= x - 1e-9 * (s.points.at(-1)![0] - s.points[0]![0]))
   if (i < 0) return NaN
   const [b, a] = [s.points[i]!, s.points[Math.max(0, i - 1)]!]
   return b[0] === a[0] ? b[1] : a[1] + ((b[1] - a[1]) * (x - a[0])) / (b[0] - a[0])
@@ -54,6 +55,7 @@ export const graph: Board<Spec, Work> = {
     const series = objects(raw.series, 'series', 1, 5).map((s): Series => {
       const label = text(s.label, 'series label', 60)
       let points: [number, number][]
+      let whole = false
       if (bars) {
         const values = list(s.values, `${label} values`, 1, 24).map(v => num(v, 'values'))
         if (values.length !== bars.names!.length) fail(`"${label}" needs ${bars.names!.length} values, one for each name.`)
@@ -63,16 +65,30 @@ export const graph: Board<Spec, Work> = {
         const f = formula(String(s.formula))
         const odd = f.names.find(n => n !== 'x')
         if (odd) fail(`The formula for "${label}" may only use x, not "${odd}".`)
-        points = Array.from({ length: 201 }, (_, i) => x.min + ((x.max - x.min) * i) / 200).map(v => [v, f.run({ x: v })])
+        const at = (places: number[]) => places.map((v): [number, number] => [v, f.run({ x: v })])
+        points = at(Array.from({ length: 201 }, (_, i) => x.min + ((x.max - x.min) * i) / 200))
+        whole = onlyWhole(points)
+        if (whole) points = at(wholeNumbers(x.min, x.max))
+        // A wrong formula draws a fine-looking curve, so it has to pass through points worked out another way.
+        if (s.checks === undefined) fail(`"${label}" is drawn from a formula, so it needs "checks": points it must pass through, worked out another way, such as [[0, 100], [10, 36.8]].`)
+        const most = Math.min(Math.max(Math.abs(y.min), Math.abs(y.max)), Math.max(0, ...points.map(p => Math.abs(p[1])).filter(Number.isFinite)))
+        for (const c of list(s.checks, `${label} checks`, 1, 8)) {
+          const [a, want] = Array.isArray(c) && c.length === 2 ? [num(c[0], 'checks x'), num(c[1], 'checks y')] : fail(`"${label}" checks: each needs to be [x, y].`)
+          const got = f.run({ x: a })
+          if (!(Math.abs(got - want) <= (want ? Math.abs(want) * 0.02 : most * 1e-3))) fail(`"${label}" checks: the formula gives ${tidy(got)} at x = ${a}, but you expected ${want}. Find out which is wrong.`)
+        }
       } else {
         points = list(s.points, `${label} points`, 2, 400).map(p => (Array.isArray(p) && p.length === 2 ? [num(p[0], 'point x'), num(p[1], 'point y')] : fail('Each point needs [x, y].')))
         points.sort((a, b) => a[0] - b[0])
       }
       if (!points.some(p => p[1] >= y.min && p[1] <= y.max)) fail(`"${label}" never comes inside the y range.`)
-      return { label, points, given: s.given === true, dots: s.dots === true }
+      return { label, points, given: s.given === true, dots: s.dots === true || whole }
     })
     const guessAt = list(raw.guess_at, 'guess_at', 0, 8).map(g => {
-      if (!bars) return num(g, 'guess_at')
+      if (!bars) {
+        const at = num(g, 'guess_at')
+        return at < x.min || at > x.max ? fail(`guess_at: ${at} is outside the x range, so their guess wouldn't show.`) : at
+      }
       const at = bars.names!.indexOf(String(g))
       return at < 0 ? fail(`guess_at: "${g}" isn't one of the names.`) : at + 0.5
     }).sort((a, b) => a - b)
@@ -97,9 +113,9 @@ export const graph: Board<Spec, Work> = {
         {spec.guessAt.length > 0 && !open && <Text dimColor size="footnote">Give a height at each point and press Enter to see it on the graph.</Text>}
         {!open && spec.guessAt.map((g, i) => (
           <Input
-            {...typed(`guess-${i}`, (w, s) => ({ guesses: w.guesses.map((v, j) => (j === i ? number(s) : v)) }))}
-            label={spec.x.names ? spec.x.names[g - 0.5]! : `${spec.x.label} = ${tidy(g)}`}
-            placeholder={work.guesses[i] === null ? spec.y.label : tidy(work.guesses[i]!)}
+            {...typed(`guess-${i}`, (w, s) => ({ guesses: w.guesses.map((v, j) => (j === i ? number(s, false) : v)) }))}
+            label={spec.x.names ? spec.x.names[g - 0.5]! : `${spec.x.label} = ${g}`}
+            placeholder={work.guesses[i] === null ? spec.y.label : String(work.guesses[i])}
             submitLabel="draw"
           />
         ))}

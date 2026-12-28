@@ -1,5 +1,5 @@
 // Text: read it, mark the parts that matter, fill gaps, or rewrite it.
-import { fail, list, mixed, num, objects, optional, plain, text as words } from './board'
+import { fail, list, mixed, num, objects, optional, PICK, plain, text as words } from './board'
 import type { Board } from './board'
 
 type Gap = { answers: string[]; options?: string[]; exact: boolean }
@@ -15,8 +15,8 @@ type Spec = {
 }
 type Work = { marked: number[]; filled: string[]; draft: string }
 
-const PICK = '?'
-const right = (g: Gap, s: string) => g.answers.some(a => (g.exact ? a.trim() === s.trim() : plain(a) === plain(s)))
+/** On a menu every option is as it was written, so only the same words are right. */
+const right = (g: Gap, s: string) => g.answers.some(a => (g.exact || g.options ? a.trim() === s.trim() : plain(a) === plain(s)))
 
 export const text: Board<Spec, Work> = {
   check(raw) {

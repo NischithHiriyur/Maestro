@@ -22,9 +22,9 @@ A wrong idea that makes sense to them survives being told the right one. It has 
 2. **Break it.** Give a case where their idea predicts something clearly false. Let them notice.
 3. **Name it and refute it.** "A lot of people think X, because Y. But X can't be right, since Z. What happens is W."
 4. **Rebuild.** They explain the new idea and use it on the case that broke the old one.
-5. **Save it** with `misconception`. It returns tomorrow and a week later.
+5. **It comes back** tomorrow and a week later. With `<maestro-notes>` it's saved for you. Without them, save it with `misconception`.
 
-**Confident and wrong matters most.** Surprise makes the correction stick today, but these are also the likeliest to come back. Never skip saving them.
+**Confident and wrong matters most.** Surprise makes the correction stick today, but these are also the likeliest to come back. So don't rush steps 2 to 4.
 
 ## Good feedback
 - Specific: "You divided both sides, which is right. The 6 needed dividing too."

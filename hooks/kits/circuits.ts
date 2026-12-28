@@ -6,7 +6,6 @@ import type { Dir, Link, Shape } from '../match'
 import type { Joined, Kit, KitResult } from './index'
 
 const WIRE = 1e-5
-const SHORT = 1e4
 const TYPES: Kit['types'] = {
   battery: { prefix: 'V', unit: 'V', value: 9 }, resistor: { prefix: 'R', unit: 'Ω', value: 10 }, bulb: { prefix: 'B', unit: 'Ω', value: 10 },
   switch: { prefix: 'S', unit: '', value: 0 }, wire: { prefix: 'W', unit: '' }, ammeter: { prefix: 'A', unit: '' }, voltmeter: { prefix: 'Vm', unit: '' },
@@ -49,9 +48,31 @@ function invert(a: number[][]): number[][] | null {
 
 export type State = { t: number; volts: number[]; amps: number[] }
 
+/** Do these parts, each holding a fixed voltage, disagree when you go round a loop of them? Nothing then limits the current. */
+function clash(parts: Joined[], volts: (p: Joined) => number): boolean {
+  const level = new Map<string, number>()
+  for (const p of parts) {
+    if (!level.has(p.from) && !level.has(p.to)) level.set(p.from, 0)
+    for (let grew = true; grew;) {
+      grew = false
+      for (const q of parts) {
+        if (level.has(q.from) === level.has(q.to)) continue
+        if (level.has(q.from)) level.set(q.to, level.get(q.from)! - volts(q))
+        else level.set(q.from, level.get(q.to)! + volts(q))
+        grew = true
+      }
+    }
+  }
+  const all = parts.reduce((s, p) => s + Math.abs(volts(p)), 0)
+  return parts.some(p => Math.abs(level.get(p.from)! - level.get(p.to)! - volts(p)) > 1e-9 * all)
+}
+const times = (a: number[][], b: number[][]) => a.map(row => b[0]!.map((_, j) => row.reduce((s, x, k) => s + x * b[k]![j]!, 0)))
+
 /** Voltage across and current through every part, from its first point to its second. */
 export function solve(parts: Joined[], until: number, steps = 600): State[] | { fault: string } {
   const live = parts.filter(p => !isOpen(p))
+  const wires = live.filter(isWire)
+  if (clash([...wires, ...live.filter(p => p.type === 'battery')], p => (p.type === 'battery' ? p.value ?? 0 : 0))) return { fault: 'Short circuit: current can go round without passing through anything that limits it.' }
   const points = [...new Set(parts.flatMap(p => [p.from, p.to]))]
   // One point in each separate piece of circuit is called zero volts.
   const { find, join } = groups()
@@ -59,70 +80,83 @@ export function solve(parts: Joined[], until: number, steps = 600): State[] | { 
   const index = new Map<string, number>()
   for (const p of points) if (find(p) !== p) index.set(p, index.size)
   const N = index.size
-  const sources = live.filter(p => p.type === 'battery')
-  const size = N + sources.length
-  const timed = live.some(p => p.type === 'capacitor' || p.type === 'inductor')
-  const dt = until / steps
-
-  const build = (euler: boolean) => {
-    const m = Array.from({ length: size }, () => Array<number>(size).fill(0))
-    const k = euler ? 1 : 2
-    const g = live.map(p => {
-      const v = p.value ?? 0
-      if (p.type === 'battery') return 0
-      if (isWire(p)) return 1 / WIRE
-      return p.type === 'capacitor' ? (k * v) / dt : p.type === 'inductor' ? dt / (k * v) : 1 / v
-    })
-    live.forEach((p, i) => {
-      const a = index.get(p.from)
-      const b = index.get(p.to)
-      if (p.type === 'battery') {
-        // The first point is the plus side.
-        const s = N + sources.indexOf(p)
-        if (a !== undefined) { m[a]![s]! += 1; m[s]![a]! += 1 }
-        if (b !== undefined) { m[b]![s]! -= 1; m[s]![b]! -= 1 }
-        return
-      }
-      if (a !== undefined) m[a]![a]! += g[i]!
-      if (b !== undefined) m[b]![b]! += g[i]!
-      if (a !== undefined && b !== undefined) { m[a]![b]! -= g[i]!; m[b]![a]! -= g[i]! }
-    })
-    return { g, inv: invert(m) }
+  const joined = (list: Joined[], p: Joined) => {
+    const g = groups()
+    for (const q of list) if (q !== p) g.join(q.from, q.to)
+    return g.find(p.from) === g.find(p.to)
   }
-  const first = build(true)
-  const rest = timed ? build(false) : first
-  if (!first.inv || !rest.inv) return { fault: 'Short circuit: batteries are joined in a loop with nothing to limit the current.' }
+  // Read off the wiring, as sums leave specks: no way round means no current, and wired across means no voltage.
+  const dead = live.map(p => !joined(live, p))
+  const bridged = live.map(p => !isWire(p) && joined(wires, p))
 
-  const v = live.map(p => (p.type === 'capacitor' ? p.start ?? 0 : 0))
-  const i = live.map(p => (p.type === 'inductor' ? p.start ?? 0 : 0))
-  const out: State[] = []
-  // At the very start, a capacitor holds its voltage and an inductor its current: step once over almost no time.
-  for (let n = 0; n <= (timed ? steps : 0); n++) {
-    const euler = n < 2
-    const { g, inv } = euler ? first : rest
-    // Each capacitor or inductor becomes a resistance plus a current left over from the last moment.
-    const extra = live.map((p, k) =>
-      p.type === 'capacitor' ? -(g[k]! * v[k]! + (euler ? 0 : i[k]!)) : p.type === 'inductor' ? i[k]! + (euler ? 0 : g[k]! * v[k]!) : 0)
-    const rhs = Array<number>(size).fill(0)
-    live.forEach((p, k) => {
-      const a = index.get(p.from)
-      const b = index.get(p.to)
-      if (a !== undefined) rhs[a]! -= extra[k]!
-      if (b !== undefined) rhs[b]! += extra[k]!
-    })
-    sources.forEach((p, k) => { rhs[N + k] = p.value ?? 0 })
-    const x = inv!.map(row => row.reduce((s, c, j) => s + c * rhs[j]!, 0))
-    const at = (p: string) => {
-      const k = index.get(p)
-      return k === undefined ? 0 : x[k]!
+  // At any moment a capacitor holds its voltage, like a battery, and an inductor its current. The rest follows from those.
+  const holds = live.filter(p => p.type === 'battery' || p.type === 'capacitor' || isWire(p))
+  const size = N + holds.length
+  const m = Array.from({ length: size }, () => Array<number>(size).fill(0))
+  live.forEach(p => {
+    const a = index.get(p.from)
+    const b = index.get(p.to)
+    const s = holds.indexOf(p)
+    if (s >= 0) {
+      if (a !== undefined) { m[a]![N + s] = 1; m[N + s]![a] = 1 }
+      if (b !== undefined) { m[b]![N + s] = -1; m[N + s]![b] = -1 }
+      if (p.type !== 'battery') m[N + s]![N + s] = -WIRE
+      return
     }
-    live.forEach((p, k) => {
-      v[k] = at(p.from) - at(p.to)
-      i[k] = p.type === 'battery' ? x[N + sources.indexOf(p)]! : g[k]! * v[k]! + extra[k]!
+    // An inductor also leaks a very little, or two in a row would contradict each other.
+    const g = p.type === 'inductor' ? 1e-9 : 1 / (p.value ?? 0)
+    if (a !== undefined) m[a]![a]! += g
+    if (b !== undefined) m[b]![b]! += g
+    if (a !== undefined && b !== undefined) { m[a]![b]! -= g; m[b]![a]! -= g }
+  })
+  const inv = invert(m)
+  if (!inv) return { fault: 'Short circuit: batteries are joined in a loop with nothing to limit the current.' }
+
+  const stores = live.filter(p => p.type === 'capacitor' || p.type === 'inductor')
+  /** The whole circuit, given what each store holds. `on` is 0 to leave the batteries out. */
+  const now = (held: number[], on = 1) => {
+    const rhs = Array<number>(size).fill(0)
+    live.forEach(p => {
+      const h = held[stores.indexOf(p)]
+      if (p.type === 'battery') rhs[N + holds.indexOf(p)] = on * (p.value ?? 0)
+      else if (p.type === 'capacitor') rhs[N + holds.indexOf(p)] = h!
+      else if (p.type === 'inductor') {
+        const [a, b] = [index.get(p.from), index.get(p.to)]
+        if (a !== undefined) rhs[a]! -= h!
+        if (b !== undefined) rhs[b]! += h!
+      }
     })
-    if (!timed && i.some(a => Math.abs(a) > SHORT)) return { fault: 'Short circuit: current can go round without passing through anything that limits it.' }
+    const x = inv.map(row => row.reduce((s, c, j) => s + c * rhs[j]!, 0))
+    const at = (p: string) => x[index.get(p) ?? -1] ?? 0
+    const volts = live.map((p, k) => (p.type === 'capacitor' ? held[stores.indexOf(p)]! : bridged[k] || (dead[k] && p.type !== 'battery') ? 0 : at(p.from) - at(p.to)))
+    const amps = live.map((p, k) => (dead[k] ? 0 : p.type === 'inductor' ? held[stores.indexOf(p)]! : holds.includes(p) ? x[N + holds.indexOf(p)]! : volts[k]! / (p.value ?? 0)))
+    return { at, volts, amps }
+  }
+  // How fast each store changes is a sum of fixed amounts of what they all hold, so one matrix takes them exactly from
+  // each moment to the next, however far apart the moments are. It's built from a tiny step, doubled 30 times.
+  const rates = (held: number[], on: number) => {
+    const { volts, amps } = now(held, on)
+    return stores.map(p => (p.type === 'capacitor' ? amps[live.indexOf(p)]! : volts[live.indexOf(p)]!) / p.value!)
+  }
+  const dt = until / steps
+  const none = stores.map(() => 0)
+  const columns = [...stores.map((_, j) => rates(none.map((_, i) => +(i === j)), 0)), rates(none, 1)]
+  const small = [...stores, 0].map((_, i) => columns.map(c => ((c[i] ?? 0) * dt) / 2 ** 30))
+  const back = stores.length ? invert(small.map((row, i) => row.map((x, j) => +(i === j) - x))) : null
+  // Only the change is kept while doubling. Added to 1, it would be rounded away.
+  let change = back ? times(small, back) : []
+  for (let i = 0; back && i < 30; i++) {
+    const twice = times(change, change)
+    change = change.map((row, r) => row.map((x, c) => 2 * x + twice[r]![c]!))
+  }
+
+  let held = stores.map(p => p.start ?? 0)
+  const out: State[] = []
+  for (let n = 0; n <= (stores.length ? steps : 0); n++) {
+    if (n) held = held.map((h, i) => [...held, 1].reduce((s, x, j) => s + x * change[i]![j]!, h))
+    const { at, volts, amps } = now(held)
     const of = (list: number[], other: (p: Joined) => number) => parts.map(p => (live.includes(p) ? list[live.indexOf(p)]! : other(p)))
-    out.push({ t: n * dt, volts: of(v, p => (find(p.from) === find(p.to) ? at(p.from) - at(p.to) : 0)), amps: of(i, () => 0) })
+    out.push({ t: n * dt, volts: of(volts, p => (find(p.from) === find(p.to) ? at(p.from) - at(p.to) : 0)), amps: of(amps, () => 0) })
   }
   return out
 }
@@ -178,28 +212,40 @@ function looseEnds(parts: Joined[]): string[] {
     .map(p => `${p.type === 'wire' ? `The wire from ${p.from} to ${p.to}` : p.name} has an end joined to nothing.`)
 }
 
+/** How bright a bulb looks, from its power in watts alone: changing anything else in the circuit must not change it. */
+const brightness = (watts: number) => watts / (watts + 1)
+
 function run(parts: Joined[], until?: number): KitResult {
   const bad = parts.find(p => LIMITS_CURRENT.includes(p.type) && !((p.value ?? 0) > 0))
   if (bad) return { warnings: [`${bad.name} needs a value above 0.`], moments: [] }
   const warnings = looseEnds(parts)
   const solved = parts.length ? solve(parts, until ?? howLong(parts)) : []
   if ('fault' in solved) return { warnings: [solved.fault, ...warnings], moments: [] }
-  const most = (t: string, size: (p: Joined) => number) => parts.filter(p => p.type === t).reduce((s, p) => s + Math.abs(size(p)), 0)
-  const strongest = most('battery', p => p.value ?? 0) || most('capacitor', p => p.start ?? 0)
-  const zero = (n: number) => (Math.abs(n) < 1e-9 ? 0 : n)
+  // A capacitor with nothing in its way fills at once: right for perfect parts, but it needs saying.
+  const rush = clash(parts.filter(p => isWire(p) || p.type === 'battery' || p.type === 'capacitor'), p => (p.type === 'battery' ? p.value ?? 0 : p.type === 'capacitor' ? p.start ?? 0 : 0))
+  if (rush) warnings.unshift('Nothing limits the current into a capacitor at the start. Put a resistor in series with it.')
+  // By the next moment that capacitor is full. The first one holds only a current that no real circuit has.
+  const seen = solved.slice(rush ? 1 : 0)
+  // Sums that should come to 0 leave specks, which are tiny beside the largest value here.
+  const speck = (of: (m: State) => number[]) => 1e-10 * seen.reduce((s, m) => Math.max(s, ...of(m).map(Math.abs)), 0)
+  const [noVolts, noAmps] = [speck(m => m.volts), speck(m => m.amps)]
+  const zero = (list: number[], below: number) => list.map(n => (Math.abs(n) <= below ? 0 : n))
   return {
     warnings,
-    moments: solved.map(m => ({
-      t: m.t,
-      flow: m.amps.map(zero),
-      glow: parts.map((p, k) => (p.type === 'bulb' && strongest ? Math.min(1, (m.volts[k]! ** 2 / strongest ** 2)) : 0)),
-      read: parts.map((p, k) => {
-        const V = metric(Math.abs(m.volts[k]!), 'V')
-        const A = metric(Math.abs(m.amps[k]!), 'A')
-        return p.type === 'wire' || p.type === 'switch' ? '' : p.type === 'ammeter' ? A : p.type === 'voltmeter' ? V : `${V}, ${A}`
-      }),
-      series: parts.map((_, k) => ({ V: zero(m.volts[k]!), A: zero(m.amps[k]!) })),
-    })),
+    moments: seen.map(m => {
+      const [volts, amps] = [zero(m.volts, noVolts), zero(m.amps, noAmps)]
+      return {
+        t: m.t,
+        flow: amps,
+        glow: parts.map((p, k) => (p.type === 'bulb' ? brightness(volts[k]! ** 2 / p.value!) : 0)),
+        read: parts.map((p, k) => {
+          const V = metric(Math.abs(volts[k]!), 'V')
+          const A = metric(Math.abs(amps[k]!), 'A')
+          return p.type === 'wire' || p.type === 'switch' ? '' : p.type === 'ammeter' ? A : p.type === 'voltmeter' ? V : `${V}, ${A}`
+        }),
+        series: parts.map((_, k) => ({ V: volts[k]!, A: amps[k]! })),
+      }
+    }),
   }
 }
 

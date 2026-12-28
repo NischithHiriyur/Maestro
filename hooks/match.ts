@@ -6,21 +6,28 @@ export type Shape = { nodes: string[]; links: Link[] }
 
 const near = (a: number, b: number) => Math.abs(a - b) <= 1e-12 + Math.abs(b) * 1e-6
 
-/** Tries every pairing of two short lists. */
+/** Can the two lists be paired off? A pair made earlier moves over when a later one needs its place, so this stays quick. */
 function pairUp<T>(goal: T[], made: T[], fits: (g: T, m: T) => boolean): boolean {
   if (goal.length !== made.length) return false
-  const used = made.map(() => false)
-  const go = (i: number): boolean => {
-    if (i === goal.length) return true
-    for (let j = 0; j < made.length; j++) {
-      if (used[j] || !fits(goal[i]!, made[j]!)) continue
-      used[j] = true
-      if (go(i + 1)) return true
-      used[j] = false
-    }
-    return false
+  const able = goal.map(g => made.flatMap((m, j) => (fits(g, m) ? [j] : [])))
+  const taken = new Map<number, number>()
+  const place = (i: number, seen: Set<number>): boolean => able[i]!.some(j => {
+    if (seen.has(j)) return false
+    seen.add(j)
+    if (taken.has(j) && !place(taken.get(j)!, seen)) return false
+    taken.set(j, i)
+    return true
+  })
+  return goal.every((_, i) => place(i, new Set()))
+}
+/** The nodes, in groups that are joined to each other. */
+function pieces(s: Shape): number[][] {
+  const group = s.nodes.map((_, i) => i)
+  for (const l of s.links) {
+    const [x, y] = [group[l.a]!, group[l.b]!]
+    group.forEach((g, i) => { if (g === y) group[i] = x })
   }
-  return go(0)
+  return [...new Set(group)].map(g => group.flatMap((x, i) => (x === g ? [i] : [])))
 }
 /** A goal without a value accepts any value. */
 const partFits = (g: Part, m: Part, turn: number) =>
@@ -29,49 +36,54 @@ const partFits = (g: Part, m: Part, turn: number) =>
 /** `flip`: the whole thing may also be turned round, as a circuit with its batteries all reversed. */
 export function same(goal: Shape, made: Shape, flip = false): boolean {
   if (goal.nodes.length !== made.nodes.length || goal.links.length !== made.links.length) return false
-  const n = goal.nodes.length
   const fits = (g: Link, m: Link, i: number, mi: number, whole: number) => {
     const turn = (g.a === i ? 1 : -1) * (m.a === mi ? 1 : -1) * whole
     const either = g.a === g.b
     return pairUp(g.parts, m.parts, (x, y) => partFits(x, y, turn)) || (either && pairUp(g.parts, m.parts, (x, y) => partFits(x, y, -turn)))
   }
-  const between = (s: Shape, i: number, j: number) => s.links.filter(l => (l.a === i && l.b === j) || (l.a === j && l.b === i))
-  const degree = (s: Shape, i: number) => s.links.filter(l => l.a === i || l.b === i).length
-  let tries = 0
+  const touching = (s: Shape, i: number) => s.links.filter(l => l.a === i || l.b === i)
+  const other = (l: Link, i: number) => (l.a === i ? l.b : l.a)
   const search = (whole: number) => {
-    const to: number[] = []
-    const go = (i: number): boolean => {
-      if (i === n) return true
-      for (let m = 0; m < n && ++tries < 200000; m++) {
-        if (to.includes(m) || goal.nodes[i] !== made.nodes[m] || degree(goal, i) !== degree(made, m)) continue
-        to[i] = m
-        let ok = true
-        for (let j = 0; j <= i && ok; j++) ok = pairUp(between(goal, i, j), between(made, m, to[j]!), (g, x) => fits(g, x, i, m, whole))
-        if (ok && go(i + 1)) return true
-        to.length = i
+    /** `could` holds the made nodes that each goal node could still be. */
+    const go = (could: Map<number, number[]>): boolean => {
+      // Drop the ones whose own links don't pair off, until nothing changes. This leaves very little to try.
+      for (let changed = true; changed;) {
+        changed = false
+        for (const [i, ms] of could) {
+          const left = ms.filter(m => pairUp(touching(goal, i), touching(made, m), (g, x) => could.get(other(g, i))!.includes(other(x, m)) && fits(g, x, i, m, whole)))
+          if (!left.length) return false
+          if (left.length < ms.length) changed = true
+          could.set(i, left)
+        }
       }
-      return false
+      const open = [...could].filter(([, ms]) => ms.length > 1).sort((a, b) => a[1].length - b[1].length)[0]
+      if (!open) return new Set([...could.values()].flat()).size === could.size
+      return open[1].some(m => go(new Map([...could].map(([i, ms]) => [i, i === open[0] ? [m] : ms.filter(x => x !== m)]))))
     }
-    return go(0)
+    return pairUp(pieces(goal), pieces(made), (g, m) => g.length === m.length && go(new Map(g.map(i => [i, m.filter(j => goal.nodes[i] === made.nodes[j])]))))
   }
   return search(1) || (flip && search(-1))
 }
 
 const tally = (xs: string[]) => xs.reduce((m, x) => m.set(x, (m.get(x) ?? 0) + 1), new Map<string, number>())
 
-/** Says what's different without giving the arrangement away. */
-export function difference(goal: Shape, made: Shape, flip = false): string {
+/** How far off it is, and what's different, said without giving the arrangement away. */
+function compare(goal: Shape, made: Shape, flip: boolean): { off: number; say: string } {
   const list = (s: Shape) => tally([...s.nodes.filter(Boolean), ...s.links.flatMap(l => l.parts.map(p => p.type)).filter(Boolean)])
   const want = list(goal)
   const got = list(made)
   const out: string[] = []
-  for (const [type, n] of want) if ((got.get(type) ?? 0) < n) out.push(`needs ${n - (got.get(type) ?? 0)} more "${type}"`)
-  for (const [type, n] of got) if (n > (want.get(type) ?? 0)) out.push(`has ${n - (want.get(type) ?? 0)} "${type}" too many`)
-  if (out.length) return `Not yet: it ${out.join(', and ')}.`
+  let off = 3
+  for (const [type, n] of want) if ((got.get(type) ?? 0) < n) { off += n - (got.get(type) ?? 0); out.push(`needs ${n - (got.get(type) ?? 0)} more "${type}"`) }
+  for (const [type, n] of got) if (n > (want.get(type) ?? 0)) { off += n - (want.get(type) ?? 0); out.push(`has ${n - (want.get(type) ?? 0)} "${type}" too many`) }
+  if (out.length) return { off, say: `Not yet: it ${out.join(', and ')}.` }
   const simpler = (s: Shape, part: (p: Part) => Part): Shape => ({ ...s, links: s.links.map(l => ({ ...l, parts: l.parts.map(part) })) })
   const noValues = (p: Part): Part => ({ type: p.type, dir: p.dir })
-  if (same(simpler(goal, noValues), simpler(made, noValues), flip)) return 'The arrangement is right, but a value is different.'
+  if (same(simpler(goal, noValues), simpler(made, noValues), flip)) return { off: 1, say: 'The arrangement is right, but a value is different.' }
   const noDirection = (p: Part): Part => ({ type: p.type, dir: 0 })
-  if (same(simpler(goal, noDirection), simpler(made, noDirection))) return 'Nearly: something points the wrong way round.'
-  return 'You have the right pieces, but they need connecting differently.'
+  if (same(simpler(goal, noDirection), simpler(made, noDirection))) return { off: 2, say: 'Nearly: something points the wrong way round.' }
+  return { off, say: 'You have the right pieces, but they need connecting differently.' }
 }
+/** What's different from the goal, or from the nearest one when there are several. */
+export const difference = (goals: Shape | Shape[], made: Shape, flip = false): string =>
+  [goals].flat().map(g => compare(g, made, flip)).reduce((a, b) => (b.off < a.off ? b : a)).say

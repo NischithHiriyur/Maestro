@@ -1,11 +1,11 @@
 // Model: change something and see what follows. Formulas link the controls to the outcomes.
-import { formula, number, tidy } from '../formula'
+import { formula, number, onlyWhole, tidy, wholeNumbers } from '../formula'
 import type { Vars } from '../formula'
 import { chart, drawing, fill, flipbook, holes, range, show } from '../svg'
 import { fail, isObject, list, num, objects, optional, text } from './board'
 import type { Board, Raw } from './board'
 
-type Control = { name: string; label: string; min: number; max: number; step: number; value: number; unit: string; open: boolean; choices?: { label: string; value: number }[] }
+type Control = { name: string; label: string; min: number; max: number; step: number; value: number; unit: string; open: boolean; whole: boolean; choices?: { label: string; value: number }[] }
 type Output = { name: string; label: string; unit: string; digits?: number }
 type Spec = {
   controls: Control[]
@@ -31,40 +31,80 @@ const named = (x: unknown, name: string): [string, string][] => {
   })
 }
 
-/** Everything worked out at one moment. */
-function settle(spec: Pick<Spec, 'formulas'>, base: Vars): Vars {
-  const vars = { ...base }
-  for (const [name, f] of spec.formulas) vars[name] = formula(f).run(vars)
-  return vars
-}
-
-/** Every moment from the start to the end, for a model that changes over time. */
-function story(spec: Spec, values: Vars): Vars[] {
-  if (!spec.change) return [settle(spec, values)]
-  const { until, start, rates } = spec.change
-  const dt = until / STEPS
-  const compiled = { formulas: spec.formulas.map(([n, f]) => [n, formula(f)] as const), rates: rates.map(([n, f]) => [n, formula(f)] as const) }
-  const at = (state: Vars, t: number) => {
-    const vars: Vars = { ...values, ...state, t }
-    for (const [n, f] of compiled.formulas) vars[n] = f.run(vars)
+/**
+ * Every moment from the start to `until`, for a model that changes over time; otherwise the one there is.
+ * Moments that can't be worked out, or would take too long, are NaN. `most` limits how often the rates are worked out.
+ */
+function story(spec: Pick<Spec, 'formulas' | 'change'>, values: Vars, until = spec.change?.until ?? 0, steps = STEPS, most = 100000): Vars[] {
+  const formulas = spec.formulas.map(([n, f]) => [n, formula(f)] as const)
+  const vars: Vars = { ...values }
+  const settle = () => { for (const [n, f] of formulas) vars[n] = f.run(vars) }
+  if (!spec.change) {
+    settle()
+    return [vars]
+  }
+  const names = spec.change.start.map(s => s[0])
+  const rates = names.map(n => formula(spec.change!.rates.find(r => r[0] === n)![1]))
+  const at = (state: number[], t: number) => {
+    names.forEach((n, i) => { vars[n] = state[i]! })
+    vars.t = t
+    settle()
     return vars
   }
-  const slope = (state: Vars, t: number) => {
-    const vars = at(state, t)
-    return Object.fromEntries(compiled.rates.map(([n, f]) => [n, f.run(vars)])) as Vars
+  let left = most
+  const slope = (state: number[], t: number) => {
+    left--
+    at(state, t)
+    return rates.map(f => f.run(vars))
   }
-  const moved = (s: Vars, k: Vars, by: number) => Object.fromEntries(Object.keys(s).map(n => [n, s[n]! + k[n]! * by])) as Vars
-  let state: Vars = Object.fromEntries(start.map(([n, f]) => [n, formula(f).run({ ...values, t: 0 })]))
-  const out = [at(state, 0)]
-  for (let i = 0; i < STEPS; i++) {
-    // Runge-Kutta: four looks at the slope for each step.
-    const t = i * dt
-    const a = slope(state, t)
-    const b = slope(moved(state, a, dt / 2), t + dt / 2)
-    const c = slope(moved(state, b, dt / 2), t + dt / 2)
-    const d = slope(moved(state, c, dt), t + dt)
-    state = Object.fromEntries(Object.keys(state).map(n => [n, state[n]! + (dt / 6) * (a[n]! + 2 * b[n]! + 2 * c[n]! + d[n]!)]))
-    out.push(at(state, t + dt))
+  const moved = (s: number[], k: number[], by: number) => s.map((x, i) => x + k[i]! * by)
+  /** Runge-Kutta: four looks at the slope for each of `n` steps. */
+  const go = (from: number[], start: number, dt: number, n: number) => {
+    let s = from
+    const h = dt / n
+    for (let i = 0; i < n; i++) {
+      const t = start + i * h
+      const a = slope(s, t)
+      const b = slope(moved(s, a, h / 2), t + h / 2)
+      const c = slope(moved(s, b, h / 2), t + h / 2)
+      const d = slope(moved(s, c, h), t + h)
+      s = s.map((x, k) => {
+        const next = x + (h / 6) * (a[k]! + 2 * b[k]! + 2 * c[k]! + d[k]!)
+        // A step that takes away all but a speck has reached 0.
+        return Math.abs(next) < 1e-9 * Math.abs(x) ? 0 : next
+      })
+    }
+    return s
+  }
+  let state = spec.change.start.map(([, f]) => formula(f).run({ ...values, t: 0 }))
+  const out = [{ ...at(state, 0) }]
+  const largest = state.map(Math.abs)
+  if (!until) return out
+  const dt = until / steps
+  let n = 1
+  for (let i = 0; i < steps; i++) {
+    // Halve the steps until halving them again changes nothing that matters. Where the rates jump, that is never quite so.
+    n = Math.max(1, n / 2)
+    let rough = go(state, i * dt, dt, n)
+    for (;;) {
+      if (left < 8 * n || !slope(state, i * dt).every(Number.isFinite)) { state = names.map(() => NaN); break }
+      const fine = go(state, i * dt, dt, 2 * n)
+      const within = n < 16 ? 1e-6 : 1e-3
+      // Something that stops suddenly, such as a sliding box, flickers about 0 however short the steps are.
+      const stopped = fine.map((x, k) => n >= 16 && Math.max(Math.abs(x), Math.abs(rough[k]!)) <= 1e-3 * largest[k]!)
+      if (fine.every((x, k) => stopped[k] || Math.abs(x - rough[k]!) <= within * Math.max(Math.abs(x), Math.abs(state[k]!)))) {
+        state = fine.map((x, k) => (stopped[k] ? 0 : x))
+        break
+      }
+      rough = fine
+      n *= 2
+    }
+    if (!state.every(Number.isFinite)) {
+      while (out.length <= steps) out.push(Object.fromEntries(Object.keys(vars).map(k => [k, k in values ? values[k]! : k === 't' ? out.length * dt : NaN])))
+      break
+    }
+    state.forEach((x, k) => { largest[k] = Math.max(largest[k]!, Math.abs(x)) })
+    out.push({ ...at(state, (i + 1) * dt) })
   }
   return out
 }
@@ -72,7 +112,7 @@ const when = (spec: Spec, all: Vars[], t: number) => all[spec.change ? Math.min(
 
 const withUnit = (n: string, unit: string) => (!unit ? n : /^[$£€¥]$/.test(unit) ? `${unit}${n}`.replace(/^(.)[-−]/, '−$1') : unit === '%' ? `${n}%` : `${n} ${unit}`)
 const say = (o: Output, vars: Vars) => withUnit(tidy(vars[o.name] ?? NaN, o.digits), o.unit)
-const setting = (c: Control, v: number) => c.choices?.find(x => x.value === v)?.label ?? withUnit(tidy(v), c.unit)
+const setting = (c: Control, v: number) => c.choices?.find(x => x.value === v)?.label ?? withUnit(String(v), c.unit)
 
 export const model: Board<Spec, Work> = {
   check(raw) {
@@ -87,7 +127,7 @@ export const model: Board<Spec, Work> = {
       if (choices && !choices.some(x => x.value === value)) fail(`${name}: value must be one of its choices.`)
       const step = c.step === undefined ? (max - min) / 20 : num(c.step, `${name} step`)
       if (!(step > 0)) fail(`${name}: step must be above 0.`)
-      return { name, label: optional(c.label, 'label', 60) ?? name, min, max, step, value, unit: optional(c.unit, 'unit', 20) ?? '', open: c.open === true, ...(choices && { choices }) }
+      return { name, label: optional(c.label, 'label', 60) ?? name, min, max, step, value, unit: optional(c.unit, 'unit', 20) ?? '', open: c.open === true, whole: !choices && c.step !== undefined && Number.isInteger(step) && Number.isInteger(min), ...(choices && { choices }) }
     })
     const over = raw.over_time
     const change = over === undefined ? undefined
@@ -128,6 +168,7 @@ export const model: Board<Spec, Work> = {
       const x = text(p.x, 'plot x', 40)
       const lines = list(p.lines, 'plot lines', 1, 6).map(String)
       if (x === 't' ? !change : !controls.some(c => c.name === x)) fail('plot x must be a control, or "t" for a model that changes over time.')
+      if (controls.some(c => c.name === x && c.choices)) fail(`plot x: "${x}" has choices, and there's nothing between them to draw a line through. Plot against an amount, or leave "plot" out.`)
       for (const l of lines) if (!known.has(l)) fail(`plot line "${l}" isn't defined.`)
       plot = { x, lines, label: optional(p.label, 'plot label', 80) ?? lines.join(', ') }
     }
@@ -135,18 +176,33 @@ export const model: Board<Spec, Work> = {
 
     // A model has to agree with at least one case worked out another way.
     const base = Object.fromEntries(controls.map(c => [c.name, c.value]))
+    const settings = new Set([...Object.keys(base), 't'])
+    const tested = new Set<string>()
+    const usual = story(spec, base)
     for (const [i, k] of objects(raw.checks, 'checks', 1, 8).entries()) {
       const set = isObject(k.set) ? k.set : {}
       for (const n of Object.keys(set)) if (!(n in base)) fail(`checks ${i + 1} sets "${n}", which isn't a control.`)
-      const vars = when(spec, story(spec, { ...base, ...(set as Vars) }), k.t === undefined ? Infinity : num(k.t, 'checks t'))
+      for (const [n, v] of Object.entries(set)) num(v, `checks ${i + 1} set ${n}`)
+      const t = k.t === undefined ? change?.until ?? 0 : num(k.t, `checks ${i + 1} t`)
+      if (change ? t < 0 || t > change.until : k.t !== undefined) fail(change ? `checks ${i + 1}: t must be from 0 to ${change.until}.` : `checks ${i + 1} has a "t", but this model has no over_time. Leave it out.`)
+      // Worked out up to exactly that time, not read from the nearest moment.
+      const all = story(spec, { ...base, ...(set as Vars) }, t)
+      const vars = all.at(-1)!
       if (!isObject(k.expect) || !Object.keys(k.expect).length) return fail(`checks ${i + 1} needs "expect" with a value worked out another way.`)
+      if (Object.keys(k.expect).every(n => settings.has(n))) fail(`checks ${i + 1} only expects a control, which proves nothing. Expect an output.`)
       for (const [n, want] of Object.entries(k.expect)) {
         const got = vars[n]
         const w = num(want, `checks ${i + 1} ${n}`)
-        if (got === undefined || !(Math.abs(got - w) <= Math.abs(w) * 0.02 + 1e-6)) fail(`checks ${i + 1}: the model gives ${n} = ${got === undefined ? 'nothing' : tidy(got)}, but you expected ${tidy(w)}. Find out which is wrong.`)
+        // Near enough to 0 depends on how large the value usually is: 1e-19 is a lot for a photon.
+        const near = w ? Math.abs(w) * 0.02 : 1e-3 * [...usual, ...all].reduce((m, v) => Math.max(m, Math.abs(v[n] ?? 0) || 0), 0)
+        if (got === undefined || !(Math.abs(got - w) <= near)) fail(`checks ${i + 1}: the model gives ${n} = ${got === undefined ? 'nothing' : tidy(got)}, but you expected ${w}. Find out which is wrong.`)
+        // At time 0 a changing model has only its starting values, whatever its rates.
+        if (!change || t > 0) tested.add(n)
       }
     }
-    for (const o of outputs) if (!Number.isFinite(when(spec, story(spec, base), 0)[o.name])) fail(`"${o.name}" has no real value at the starting settings.`)
+    const missed = [...new Set([...outputs.map(o => o.name), ...(plot?.lines ?? [])])].filter(n => !settings.has(n) && !tested.has(n))
+    if (missed.length) fail(`No check tests ${missed.map(n => `"${n}"`).join(', ')}${change ? ' after time 0' : ''}. Every output and plot line needs a value in some "expect", worked out another way.`)
+    for (const o of outputs) if (!Number.isFinite(usual[0]![o.name])) fail(`"${o.name}" has no real value at the starting settings.`)
     return spec
   },
   start: spec => ({ values: Object.fromEntries(spec.controls.map(c => [c.name, c.value])), t: 0, playing: false }),
@@ -163,24 +219,34 @@ export const model: Board<Spec, Work> = {
     } else if (source) art = show(drawing(fill(source, now)))
 
     let graph: string | undefined
+    let gaps = false
     if (spec.plot) {
       const { x, lines, label } = spec.plot
       const c = spec.controls.find(k => k.name === x)
       const axis = c ? { label: `${c.label}${c.unit ? ` (${c.unit})` : ''}`, min: c.min, max: c.max } : { label: `time${spec.change!.unit ? ` (${spec.change!.unit})` : ''}`, min: 0, max: spec.change!.until }
       const title = (n: string) => spec.outputs.find(o => o.name === n)?.label ?? n
-      const points = !open ? [] : c
-        ? Array.from({ length: 81 }, (_, i) => c.min + ((c.max - c.min) * i) / 80).map(v => [v, when(spec, story(spec, { ...work.values, [x]: v }), work.t)] as const)
-        : all.map((v, i) => [(i / STEPS) * spec.change!.until, v] as const)
-      const drawn = lines.map(n => ({ label: title(n), points: points.map(([a, v]): [number, number] => [a, v[n]!]) }))
+      // A model over time is worked out again for each point, so fewer points and longer steps keep that quick.
+      const sweep = (places: number[]) => places.map(v => [v, story(spec, { ...work.values, [x]: v }, work.t, STEPS / 4, 10000).at(-1)!] as const)
+      const many = spec.change ? 40 : 80
+      const wholes = c ? wholeNumbers(c.min, c.max, spec.change ? 40 : 200) : []
+      const even = !open ? [] : !c ? all.map((v, i) => [(i / STEPS) * spec.change!.until, v] as const)
+        : sweep(c.whole ? wholes : Array.from({ length: many + 1 }, (_, i) => c.min + ((c.max - c.min) * i) / many))
+      const pick = (from: readonly (readonly [number, Vars])[], n: string) => from.map(([a, v]): [number, number] => [a, v[n]!])
+      const only = lines.map(n => !!c && !c.whole && even.length > 0 && onlyWhole(pick(even, n)))
+      const atWholes = only.includes(true) ? sweep(wholes) : []
+      const drawn = lines.map((n, i) => ({ label: title(n), points: pick(only[i] ? atWholes : even, n), dots: only[i] || (!!c?.whole && wholes.length <= 25) }))
+      gaps = !!c && !!spec.change && drawn.some(l => l.points.some(p => !Number.isFinite(p[1])))
       graph = chart(axis, range(drawn.flatMap(l => l.points.map(p => p[1])), label), drawn,
         open ? { markX: c ? work.values[x]! : work.t } : { hideY: true, note: 'The graph appears after you answer' })
     }
-    const put = (c: Control, v: number) => set(w => ({ ...w, playing: false, values: { ...w.values, [c.name]: Math.min(c.max, Math.max(c.min, Number(v.toPrecision(10)))) } }))
-    const jump = (by: number) => set(w => ({ ...w, playing: false, t: Math.min(spec.change!.until, Math.max(0, w.t + (by * spec.change!.until) / 20)) }))
+    // Stepping back to 0 can leave a speck.
+    const put = (c: Control, v: number) => set(w => ({ ...w, playing: false, values: { ...w.values, [c.name]: Math.min(c.max, Math.max(c.min, Math.abs(v) < 1e-9 * c.step ? 0 : Number(v.toPrecision(12)))) } }))
+    const jump = (by: number) => set(w => ({ ...w, playing: false, t: (Math.min(20, Math.max(0, Math.round((w.t / spec.change!.until) * 20) + by)) * spec.change!.until) / 20 }))
     return (
       <Box flexDirection="column" gap={1}>
         {art && <Svg source={art} alt={spec.alt} />}
         {graph && <Svg source={graph} alt={open ? `Graph of ${spec.plot!.label}` : 'A graph, hidden until you answer'} />}
+        {gaps && <Text dimColor size="footnote">Where the graph has a gap, it can't be worked out.</Text>}
         {!art && !graph && <Text dimColor>{spec.alt}</Text>}
         {spec.controls.map(c => {
           const v = work.values[c.name]!
@@ -196,10 +262,10 @@ export const model: Board<Spec, Work> = {
               <Box width={16}>
                 <Input
                   {...typed(`c-${c.name}`, (w, s) => {
-                    const n = number(s)
-                    return n === null ? w : { ...w, playing: false, values: { ...w.values, [c.name]: Math.min(c.max, Math.max(c.min, n)) } }
+                    const n = number(s, false)
+                    return n === null ? w : { ...w, playing: false, values: { ...w.values, [c.name]: Math.min(c.max, Math.max(c.min, c.whole ? Math.round(n) : n)) } }
                   })}
-                  placeholder={`${tidy(c.min)} to ${tidy(c.max)}`}
+                  placeholder={`${c.min} to ${c.max}`}
                   submitLabel="set"
                 />
               </Box>
@@ -221,6 +287,7 @@ export const model: Board<Spec, Work> = {
           ))}
           {!open && <Text dimColor size="footnote">Answer in the chat to unlock this.</Text>}
         </Box>
+        {open && spec.outputs.some(o => !Number.isFinite(now[o.name])) && <Text color="warning">Not everything here can be worked out with these settings.</Text>}
         {spec.simplified && <Text dimColor size="footnote">Simplified: {spec.simplified}</Text>}
       </Box>
     )

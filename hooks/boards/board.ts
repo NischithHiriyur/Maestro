@@ -38,8 +38,11 @@ export const num = (x: unknown, name: string): number => (typeof x === 'number' 
 export const objects = (x: unknown, name: string, least = 0, most = 60): Raw[] =>
   list(x, name, least, most).map((o, i) => (isObject(o) ? o : fail(`"${name}" item ${i + 1} needs to be an object.`)))
 
+/** What a menu holds before anything is chosen. `text` refuses blank words, so no answer can be the same. */
+export const PICK = ' '
+
 /** Compares answers the way a fair marker would: spaces, capitals and full stops don't matter, unless told otherwise. */
-export const plain = (s: string) => s.normalize('NFC').trim().toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').replace(/[.!]$/, '')
+export const plain = (s: string) => s.normalize('NFC').trim().toLowerCase().replace(/[’‘]/g, "'").replace(/\s+/g, ' ').replace(/(?<=[^.!])[.!]$/, '')
 
 /** Mixes a list up, the same way every time for the same list. */
 export function mixed<T>(items: T[], seed: string): T[] {

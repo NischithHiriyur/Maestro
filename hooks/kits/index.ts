@@ -1,4 +1,5 @@
-// A kit adds real calculation for one field to the Build board. To add one: write it, then list it here.
+// A kit adds real calculation for one field to the Build board. To add one: write it and list it here, with NAME.md beside it
+// for the board maker, and add its line under Kits in boards/guide.md. The maker is only sent NAME.md when it asks.
 import type { Shape } from '../match'
 import { circuits } from './circuits'
 

@@ -1,5 +1,5 @@
 // Arrange: put things in order, match them up, or sort them into groups.
-import { fail, isObject, list, mixed, objects, plain, text } from './board'
+import { fail, isObject, list, mixed, objects, PICK, plain, text } from './board'
 import type { Board } from './board'
 
 type Spec = {
@@ -14,7 +14,6 @@ type Spec = {
 }
 type Work = { order: string[]; picks: string[] }
 
-const PICK = '?'
 const strings = (x: unknown, name: string, least: number, most: number) => {
   const out = list(x, name, least, most).map(i => text(i, name, 300))
   return new Set(out.map(plain)).size === out.length ? out : fail(`"${name}" has the same thing twice.`)

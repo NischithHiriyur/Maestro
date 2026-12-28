@@ -60,7 +60,7 @@ export const FIELDS: Record<string, Field> = {
       topic: 'Sampling', idea: 'More data', step: 1, steps: 4, kind: 'graph',
       board: {
         x: { label: 'Sample size', min: 1, max: 100 }, y: { label: 'Standard error', min: 0, max: 10 },
-        series: [{ label: 'Actual', formula: '10/sqrt(x)' }], guess_at: [4, 25, 100], alt: 'Axes for error against sample size',
+        series: [{ label: 'Actual', formula: '10/sqrt(x)', checks: [[4, 5], [25, 2]] }], guess_at: [4, 25, 100], alt: 'Axes for error against sample size',
       },
     },
     secret: ['Actual'],
@@ -106,7 +106,7 @@ export const HARDER: Record<string, Field> = {
         plot: { x: 't', lines: ['I', 'R'], label: 'People' },
         svg: '<svg viewBox="0 0 560 120"><rect x="20" y="40" width="{{520*I/1000}}" height="40" fill="#d9480f"/><text x="20" y="30">Ill: {{I:0}}</text></svg>',
         svg_before: '<svg viewBox="0 0 560 120"><text x="20" y="60">1,000 people, 10 of them ill. Spread rate {{b:2}}</text></svg>',
-        checks: [{ t: 0, expect: { I: 10, R: 0 } }, { set: { b: 0.1, g: 0.1 }, t: 1, expect: { R: 0.9995 } }], alt: 'An outbreak in a town of 1,000',
+        checks: [{ t: 0, expect: { I: 10, R: 0 } }, { set: { b: 0.1, g: 0.1 }, t: 1, expect: { I: 9.99, R: 0.9995 } }], alt: 'An outbreak in a town of 1,000',
       },
     },
     secret: ['"text":"10', 'dasharray'],

@@ -1,7 +1,7 @@
 // Picture: look at it, label its numbered spots, or find what's wrong with it.
 import { esc, GUESS, drawing, INK, PAPER, show, wordsIn } from '../svg'
 import type { Drawing } from '../svg'
-import { fail, list, mixed, num, objects, optional, plain, text } from './board'
+import { fail, list, mixed, num, objects, optional, PICK, plain, text } from './board'
 import type { Board } from './board'
 
 type Spec = {
@@ -14,7 +14,6 @@ type Spec = {
 }
 type Work = { picks: string[] }
 
-const PICK = '?'
 const mark = (picks: string[], i: number, answer: string) => (!picks[i] ? '' : picks[i] === answer ? '✓' : '✗')
 
 /** Is the answer written here as a word of its own? "D" isn't given away by "keyboard", or by "D♭". */
@@ -34,6 +33,8 @@ export const picture: Board<Spec, Work> = {
     const before = drawing(raw.svg)
     const after = raw.svg_after === undefined ? undefined : drawing(raw.svg_after, 'svg_after')
     const labels = objects(raw.labels, 'labels', 0, 12).map(l => ({ x: num(l.x, 'labels x'), y: num(l.y, 'labels y'), answer: text(l.answer, 'labels answer', 80) }))
+    const box = (d: Drawing) => `${d.x} ${d.y} ${d.w} ${d.h}`
+    if (after && labels.length && box(after) !== box(before)) fail(`svg_after needs the same viewBox as svg, "${box(before)}", because the numbered labels stay in the same places on both.`)
     const alt = text(raw.alt, 'alt', 500)
     const drawn = wordsIn(String(raw.svg))
     const prose = `${alt} ${raw.caption ?? ''}`
@@ -43,6 +44,7 @@ export const picture: Board<Spec, Work> = {
     }
     const extra = list(raw.extra_options, 'extra_options', 0, 12).map(o => text(o, 'extra_options', 80))
     const names = [...new Set([...labels.map(l => l.answer), ...extra])]
+    if (labels.length && names.length === 1) fail(`"${names[0]}" is the only name to choose, which gives it away. Add wrong ones as "extra_options".`)
     return { before, ...(after && { after }), alt, caption: optional(raw.caption, 'caption', 300), labels, options: mixed(names, names.join()) }
   },
   start: spec => ({ picks: spec.labels.map(() => '') }),
@@ -50,8 +52,10 @@ export const picture: Board<Spec, Work> = {
     const { Box, Text, Svg, Select } = ui
     const d = open && spec.after ? spec.after : spec.before
     const size = d.w / 28
+    // Answers run towards the middle, so that none is cut off at the edge.
+    const side = (x: number) => (x > d.x + d.w / 2 ? -1 : 1)
     const spots = spec.labels.map((l, i) => `<circle cx="${l.x}" cy="${l.y}" r="${size * 0.8}" fill="${GUESS}" stroke="#fff" stroke-width="${size / 8}"/><text x="${l.x}" y="${l.y + size * 0.36}" font-size="${size}" font-weight="700" fill="#fff" text-anchor="middle">${i + 1}</text>`
-      + (answers ? `<text x="${l.x + size}" y="${l.y + size * 0.36}" font-size="${size * 0.9}" font-weight="700" fill="${INK}" stroke="${PAPER}" stroke-width="${size / 6}" paint-order="stroke">${esc(l.answer)}</text>` : '')).join('')
+      + (answers ? `<text x="${l.x + side(l.x) * size}" y="${l.y + size * 0.36}" text-anchor="${side(l.x) < 0 ? 'end' : 'start'}" font-size="${size * 0.9}" font-weight="700" fill="${INK}" stroke="${PAPER}" stroke-width="${size / 6}" paint-order="stroke">${esc(l.answer)}</text>` : '')).join('')
     return (
       <Box flexDirection="column" gap={1}>
         <Svg source={show(d, spots)} alt={spec.alt} />

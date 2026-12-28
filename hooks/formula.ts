@@ -3,8 +3,13 @@ export type Vars = Record<string, number>
 export type Formula = { text: string; names: string[]; run: (vars: Vars) => number }
 type Node = (v: Vars) => number
 
-const factorial = (n: number) => {
-  if (n < 0 || !Number.isInteger(n)) return NaN
+/** Sums leave specks such as 5.6e-17 where the answer is 0. A speck is judged beside the numbers it came from, so real tiny values stay. */
+export const clean = (n: number, size: number) => (Math.abs(n) < 1e-14 * Math.abs(size) ? 0 : n)
+/** The whole number this is meant to be; NaN when it isn't one. */
+const whole = (n: number) => (Math.abs(n - Math.round(n)) < 1e-9 ? Math.round(n) : NaN)
+const factorial = (x: number) => {
+  const n = whole(x)
+  if (!(n >= 0)) return NaN
   let out = 1
   for (let i = 2; i <= n && out < Infinity; i++) out *= i
   return out
@@ -19,7 +24,9 @@ const normcdf = (z: number) => {
   for (let i = 1; i < n; i++) sum += (i % 2 ? 4 : 2) * Math.exp((-(i * h) * (i * h)) / 2)
   return 0.5 + (sum * h) / 3 / Math.sqrt(2 * Math.PI)
 }
-const choose = (n: number, k: number) => {
+const choose = (a: number, b: number) => {
+  const [n, k] = [whole(a), whole(b)]
+  if (Number.isNaN(n + k)) return NaN
   if (k < 0 || k > n || k > 10000) return k > 10000 ? NaN : 0
   let out = 1
   for (let i = 1; i <= k; i++) out = (out * (n - k + i)) / i
@@ -27,13 +34,13 @@ const choose = (n: number, k: number) => {
 }
 /** Each function and how many inputs it takes: fewest, most. */
 const FUNCTIONS: Record<string, [number, number, (...a: number[]) => number]> = {
-  sin: [1, 1, Math.sin], cos: [1, 1, Math.cos], tan: [1, 1, Math.tan],
+  sin: [1, 1, x => clean(Math.sin(x), x)], cos: [1, 1, x => clean(Math.cos(x), x)], tan: [1, 1, x => clean(Math.tan(x), x)],
   asin: [1, 1, Math.asin], acos: [1, 1, Math.acos], atan: [1, 1, Math.atan], atan2: [2, 2, Math.atan2],
   sinh: [1, 1, Math.sinh], cosh: [1, 1, Math.cosh], tanh: [1, 1, Math.tanh],
   exp: [1, 1, Math.exp], ln: [1, 1, Math.log], log: [1, 1, Math.log10], log2: [1, 1, Math.log2],
   sqrt: [1, 1, Math.sqrt], cbrt: [1, 1, Math.cbrt], abs: [1, 1, Math.abs], sign: [1, 1, Math.sign],
   floor: [1, 1, Math.floor], ceil: [1, 1, Math.ceil], round: [1, 1, Math.round],
-  min: [1, 20, Math.min], max: [1, 20, Math.max], mod: [2, 2, (a, b) => a - b * Math.floor(a / b)],
+  min: [1, 20, Math.min], max: [1, 20, Math.max], mod: [2, 2, (a, b) => clean(a - b * Math.floor(a / b), a)],
   clamp: [3, 3, (x, a, b) => Math.min(b, Math.max(a, x))], if: [3, 3, (c, a, b) => (c ? a : b)],
   fact: [1, 1, factorial], choose: [2, 2, choose],
   normcdf: [1, 1, normcdf], normpdf: [1, 1, z => Math.exp((-z * z) / 2) / Math.sqrt(2 * Math.PI)],
@@ -82,7 +89,9 @@ export function formula(text: string): Formula {
       return v => fn(...args.map(a => a(v)))
     }
     if (!has(CONSTANTS, t)) names.add(t)
-    return v => (has(v, t) ? v[t]! : has(CONSTANTS, t) ? CONSTANTS[t]! : NaN)
+    const fixed = has(CONSTANTS, t) ? CONSTANTS[t]! : NaN
+    // Checking the type is much quicker than looking up who owns the name, and models run this many thousands of times.
+    return v => (typeof v[t] === 'number' ? v[t]! : fixed)
   }
   const power = (): Node => {
     const base = atom()
@@ -103,17 +112,31 @@ export function formula(text: string): Formula {
       const a = left
       if (take('*')) { const b = unary(); left = v => a(v) * b(v) }
       else if (take('/')) { const b = unary(); left = v => a(v) / b(v) }
-      else if (take('%')) { const b = unary(); left = v => a(v) % b(v) }
+      else if (take('%')) { const b = unary(); left = v => { const x = a(v); return clean(x % b(v), x) } }
       else return left
     }
   }
   const sum = (): Node => {
-    let left = product()
+    const first = product()
+    const signs: number[] = []
+    const rest: Node[] = []
     for (;;) {
-      const a = left
-      if (take('+')) { const b = product(); left = v => a(v) + b(v) }
-      else if (take('-')) { const b = product(); left = v => a(v) - b(v) }
-      else return left
+      if (take('+')) signs.push(1)
+      else if (take('-')) signs.push(-1)
+      else break
+      rest.push(product())
+    }
+    if (!rest.length) return first
+    // A speck is judged against the largest number in the whole sum, as that is what was rounded.
+    return v => {
+      let total = first(v)
+      let most = Math.abs(total)
+      for (let i = 0; i < rest.length; i++) {
+        const x = signs[i]! * rest[i]!(v)
+        most = Math.max(most, Math.abs(x))
+        total = clean(total + x, most)
+      }
+      return total
     }
   }
   function compare(): Node {
@@ -133,30 +156,51 @@ export function formula(text: string): Formula {
   return { text, names: [...names], run }
 }
 
-/** Reads "4.7k", "10u", "1,000" or "3/4" as a number; null when it isn't one. */
-export function number(text: string): number | null {
-  const m = /^([-+]?[\d.,]+(?:e[-+]?\d+)?)\s*(?:\/\s*([\d.]+)|([GMkKmuUµnN]))?$/.exec(text.trim().replace('−', '-'))
-  if (!m) return null
-  const scale: Vars = { G: 1e9, M: 1e6, k: 1e3, K: 1e3, m: 1e-3, u: 1e-6, U: 1e-6, 'µ': 1e-6, n: 1e-9, N: 1e-9 }
-  const n = (Number(m[1]!.replace(/,/g, '')) / (m[2] ? Number(m[2]) : 1)) * (m[3] ? scale[m[3]]! : 1)
+/** The whole numbers in a range, or evenly spread ones if there are more than `most`. */
+export const wholeNumbers = (min: number, max: number, most = 200): number[] => {
+  const first = Math.ceil(min)
+  const every = Math.max(1, Math.ceil((max - first) / most))
+  const out = Array.from({ length: Math.max(0, Math.floor((max - first) / every) + 1) }, (_, i) => first + i * every)
+  return out.length && out.at(-1)! < Math.floor(max) ? [...out, Math.floor(max)] : out
+}
+/** Does a line have values at whole numbers only, as fact and choose do? Points at whole numbers alone can't tell. */
+export const onlyWhole = (points: [number, number][]) => points.some(([x]) => !Number.isInteger(x)) && points.every(([x, y]) => Number.isInteger(x) || !Number.isFinite(y))
+
+const SCALE: Vars = { G: 1e9, M: 1e6, k: 1e3, K: 1e3, m: 1e-3, u: 1e-6, U: 1e-6, 'µ': 1e-6, 'μ': 1e-6, n: 1e-9, N: 1e-9, p: 1e-12 }
+/**
+ * Reads "10", "1,000" or "3/4" as a number; null when it isn't one. Circuit values may end in a prefix, such as "4.7k".
+ * Elsewhere that must be refused: "5 m" means metres. So must "1,5", which is one and a half in much of the world.
+ */
+export function number(text: string, prefixes = true): number | null {
+  const m = /^([-+]?(?:[1-9]\d{0,2}(?:,\d{2,3})*,\d{3}(?:\.\d*)?|\d+\.?\d*|\.\d+)(?:[eE][-+]?\d+)?)\s*(?:\/\s*(\d+\.?\d*|\.\d+)|([GMkKmuUµμnNp]))?$/.exec(text.trim().replace(/−/g, '-'))
+  if (!m || (m[3] && !prefixes)) return null
+  const n = (Number(m[1]!.replace(/,/g, '')) / (m[2] ? Number(m[2]) : 1)) * (m[3] ? SCALE[m[3]]! : 1)
   return Number.isFinite(n) ? n : null
 }
 
-/** A number as a person would write it. */
+/** Exact when six digits are enough to be exact, otherwise rounded. */
+const rounded = (n: number, digits: number) => {
+  const six = Number(n.toPrecision(6))
+  return Math.abs(n - six) <= 1e-12 * Math.abs(n) ? six : Number(n.toPrecision(digits))
+}
+
+/** A worked-out number as a person would write it. Show a number that was given with String, which rounds nothing. */
 export function tidy(n: number, digits?: number): string {
   if (!Number.isFinite(n)) return 'undefined'
-  if (digits !== undefined) return (Math.abs(n) < 0.5 * 10 ** -digits ? 0 : n).toFixed(digits)
   const a = Math.abs(n)
-  if (a < 1e-12) return '0'
+  // With no decimals it's a count, so a small part of one is 0. Otherwise a tiny value isn't passed off as 0.00.
+  if (digits !== undefined && (!digits || !n || a >= 0.5 * 10 ** -digits)) return (a < 0.5 * 10 ** -digits ? 0 : n).toFixed(digits)
+  const near = Math.round(n)
+  if (a < 1e15 && Math.abs(n - near) <= 1e-12 * a) return String(near || 0)
   if (a >= 1e7 || a < 1e-4) return n.toExponential(2)
-  return String(Number(n.toPrecision(a >= 1000 ? 6 : 4)))
+  return String(a >= 1e5 ? near : rounded(n, a >= 1000 ? 6 : 4))
 }
 
 const PREFIXES = [[1e9, 'G'], [1e6, 'M'], [1e3, 'k'], [1, ''], [1e-3, 'm'], [1e-6, 'µ'], [1e-9, 'n'], [1e-12, 'p']] as const
 /** With a metric prefix: 0.0047 and "F" give "4.7 mF". */
 export function metric(n: number, unit: string): string {
   if (!Number.isFinite(n)) return `? ${unit}`
-  if (Math.abs(n) < 1e-10) return `0 ${unit}`
+  if (!n) return `0 ${unit}`
   const [k, p] = PREFIXES.find(([s]) => Math.abs(n) >= s * 0.9995) ?? PREFIXES[7]
-  return `${Number((n / k).toPrecision(3))} ${p}${unit}`
+  return `${rounded(n / k, 3)} ${p}${unit}`
 }

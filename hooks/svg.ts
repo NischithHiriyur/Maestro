@@ -2,7 +2,7 @@
 import { formula, tidy } from './formula'
 import type { Vars } from './formula'
 
-export const WIDTH = 560
+const WIDTH = 560
 export const PAPER = '#262624'
 export const INK = '#f5f4ef'
 export const FAINT = '#a3a19a'
@@ -63,6 +63,23 @@ export function show(d: Drawing, over = ''): string {
 }
 export const page = (w: number, h: number, inner: string) => show({ x: 0, y: 0, w, h, inner })
 
+/** All a drawing may hold. What isn't here is refused, so nothing in a drawing can run, or load anything from outside. */
+const ELEMENTS = ('svg g defs symbol use title desc path rect circle ellipse line polyline polygon text tspan textPath linearGradient radialGradient stop marker clipPath mask pattern '
+  + 'filter feGaussianBlur feOffset feFlood feBlend feComposite feColorMatrix feMerge feMergeNode feDropShadow animate animateTransform animateMotion mpath').split(' ')
+/** What's wrong with a tag's attributes; undefined when nothing is. */
+function unsafe(attributes: string): string | undefined {
+  for (const [, name = '', quoted = ''] of attributes.matchAll(/([^\s=/"']+)(?:\s*=\s*("[^"]*"|'[^']*'|[^\s"']+))?/g)) {
+    const value = quoted.replace(/^["']|["']$/g, '').trim()
+    const said = `${name}="${value.slice(0, 60)}"`
+    if (/^on/i.test(name)) return `can't hold ${name}: a drawing can't react to clicks or run anything. Take it out.`
+    if (/^xmlns(:|$)/i.test(name)) continue
+    // A code such as &#58; could hide an address.
+    if (/&(?!(?:amp|lt|gt|quot|apos);)/.test(value)) return `has a coded character in ${said}. Write the character itself.`
+    if ((/(?:^|:)(?:href|src)$/i.test(name) && !value.startsWith('#')) || (/^attributeName$/i.test(name) && /href|^on/i.test(value))
+      || /url\((?!\s*(?:["']|&quot;|&apos;)?#)|(?:image|set|src)\s*\(|\/\/|\\/i.test(value)) return `can't hold ${said}: a drawing may only point to its own parts, such as "#name" or url(#name).`
+  }
+}
+
 /** Checks a drawing Claude wrote, and takes it apart so things can be put on top. */
 export function drawing(svg: unknown, name = 'svg'): Drawing {
   const bad = (why: string): never => {
@@ -77,14 +94,18 @@ export function drawing(svg: unknown, name = 'svg'): Drawing {
   if (!box) return bad('needs a viewBox, such as viewBox="0 0 400 300".')
   const [x, y, w, h] = box.slice(1).map(Number) as [number, number, number, number]
   if (!(w > 0 && h > 0)) bad('has an empty viewBox.')
-  if (/<(script|foreignObject|iframe|image)\b/i.test(text)) bad("can't hold scripts, web pages or linked images.")
   const stack: string[] = []
-  for (const m of text.matchAll(/<(\/?)([A-Za-z][\w:-]*)((?:[^<>"']|"[^"<]*"|'[^'<]*')*)>|<|&(?!(?:[a-z]+|#\d+|#x[\da-f]+);)/gi)) {
-    if (m[2] === undefined) bad(m[0] === '&' ? 'has a bare "&". Write &amp;.' : 'has a broken tag or a bare "<".')
+  for (const m of text.matchAll(/<(\/?)([A-Za-z][\w:-]*)((?:[^<>"']|"[^"<]*"|'[^'<]*')*)>|<|&(?!(?:amp|lt|gt|quot|apos|#\d+|#x[\da-f]+);)/gi)) {
+    if (m[2] === undefined) bad(m[0] === '&' ? 'has a "&" that means nothing in a drawing. Write &amp; for "&", and other characters as themselves, such as °.' : 'has a broken tag or a bare "<".')
     else if (m[1]) {
       const open = stack.pop()
       if (open !== m[2]) bad(`closes </${m[2]}> where ${open ? `</${open}>` : 'nothing'} was expected.`)
-    } else if (!m[3]!.endsWith('/')) stack.push(m[2])
+    } else {
+      if (!ELEMENTS.includes(m[2])) bad(`can't hold <${m[2]}>. No scripts, styles, links, images or web pages. Use only: ${ELEMENTS.join(', ')}.`)
+      const why = unsafe(m[3]!)
+      if (why) bad(why)
+      if (!m[3]!.endsWith('/')) stack.push(m[2])
+    }
   }
   if (stack.length) bad(`never closes <${stack.at(-1)}>.`)
   const style = [...root[1]!.matchAll(/\b(?:font-family|font-size|font-weight|fill|stroke|stroke-width|text-anchor)\s*=\s*(?:"[^"]*"|'[^']*')/g)].map(m => m[0]).join(' ')
@@ -97,11 +118,16 @@ export const wordsIn = (svg: string) => svg.replace(/<[^>]*>/g, ' ').replace(/\s
 /** Fills {{formula}} or {{formula:digits}} in a drawing. */
 const HOLE = /\{\{([^{}]+?)(?::(\d))?\}\}/g
 export const holes = (svg: string) => [...svg.matchAll(HOLE)].map(m => formula(m[1]!.trim()))
-export const fill = (svg: string, vars: Vars) =>
-  svg.replace(HOLE, (_, f: string, d?: string) => {
+export const fill = (svg: string, vars: Vars) => {
+  let inTag = false
+  return svg.replace(new RegExp(`${HOLE.source}|[<>]`, 'g'), (found, f?: string, d?: string) => {
+    if (f === undefined) { inTag = found === '<'; return found }
     const n = formula(f.trim()).run(vars)
-    return d ? tidy(n, Number(d)) : String(r(n))
+    // A place or size has to be a plain number. Words say what the value really is, even if it's tiny or undefined.
+    if (inTag) return d && Number.isFinite(n) ? n.toFixed(Number(d)) : String(r(n))
+    return tidy(n, d ? Number(d) : undefined)
   })
+}
 
 /** A flipbook: frames shown one after another, played by the picture itself. */
 export function flipbook(d: Drawing, frames: string[], seconds: number): string {
@@ -125,6 +151,9 @@ function ticks({ min, max }: Axis): number[] {
   return out
 }
 
+/** Beside an axis there's no room for 15000000. */
+const tick = (v: number) => (Math.abs(v) >= 1e7 ? v.toExponential(2) : tidy(v))
+
 export type Stat = { label: string; value: string; color?: string }
 type ChartOptions = {
   markX?: number
@@ -147,8 +176,8 @@ export function chart(x: Axis, y: Axis, lines: Line[], o: ChartOptions = {}): st
   const names = (x.names ?? []).map(n => n.split(' ').reduce<string[]>((rows, w) =>
     rows.length && (rows.at(-1)!.length + 1 + w.length) * 6.4 < slot - 4 ? [...rows.slice(0, -1), `${rows.at(-1)} ${w}`] : [...rows, w], []))
   const grid = [
-    ...(o.hideY ? [] : ticks(y)).map(v => `<path d="M${L} ${py(v)}H${W - R}" stroke="${GRID}"/><text x="${L - 10}" y="${py(v) + 4}" font-size="12" text-anchor="end" fill="${FAINT}">${tidy(v)}</text>`),
-    ...(x.names ? [] : ticks(x)).map(v => `<text x="${px(v)}" y="${floor + 20}" font-size="12" text-anchor="middle" fill="${FAINT}">${tidy(v)}</text>`),
+    ...(o.hideY ? [] : ticks(y)).map(v => `<path d="M${L} ${py(v)}H${W - R}" stroke="${GRID}"/><text x="${L - 10}" y="${py(v) + 4}" font-size="12" text-anchor="end" fill="${FAINT}">${tick(v)}</text>`),
+    ...(x.names ? [] : ticks(x)).map(v => `<text x="${px(v)}" y="${floor + 20}" font-size="12" text-anchor="middle" fill="${FAINT}">${tick(v)}</text>`),
     ...names.map((rows, i) => rows.map((w, k) => `<text x="${px(i + 0.5)}" y="${floor + 20 + k * 15}" font-size="12" text-anchor="middle" fill="${FAINT}">${esc(w)}</text>`).join('')),
   ].join('')
   const base = Math.min(floor, Math.max(T, py(0)))
@@ -167,8 +196,11 @@ export function chart(x: Axis, y: Axis, lines: Line[], o: ChartOptions = {}): st
   const drawn = lines.map((l, i) => {
     if (l.bars) return bars(l, i)
     let pen = false
-    const path = l.points.map(([a, b]) => {
+    const path = l.points.map(([a, b], k) => {
       if (!Number.isFinite(b)) { pen = false; return '' }
+      // A curve that leaves at the top and is back at the bottom one point later, as tan does, has a gap there and not a steep line.
+      const was = l.points[k - 1]?.[1] ?? b
+      if (l.points.length > 40 && ((was > y.max && b < y.min) || (was < y.min && b > y.max))) pen = false
       const s = `${pen ? 'L' : 'M'}${px(a)} ${py(b)}`
       pen = true
       return s
@@ -188,6 +220,8 @@ export function chart(x: Axis, y: Axis, lines: Line[], o: ChartOptions = {}): st
     const k = l.points.findIndex((p, j) => j > 0 && l.points[j - 1]![0] <= at0 && at0 <= p[0])
     const [p, q] = [l.points[k - 1], l.points[k]]
     if (!p || !q) return ''
+    // Between dots there is nothing to mark.
+    if (l.dots && p[0] !== at0 && q[0] !== at0) return ''
     const y0 = q[0] === p[0] ? q[1] : p[1] + ((q[1] - p[1]) * (at0 - p[0])) / (q[0] - p[0])
     return Number.isFinite(y0) ? `<circle cx="${px(at0)}" cy="${py(y0)}" r="5.5" fill="${color(l, i)}" ${ring}/>` : ''
   }).join('')}`
@@ -219,7 +253,7 @@ export function range(values: number[], label: string): Axis {
   let max = v.length ? Math.max(...v) : 1
   if (min > 0 && min < max * 0.5) min = 0
   if (max < 0 && max > min * 0.5) max = 0
-  if (max - min < 1e-9 * Math.max(1e-6, Math.abs(max))) {
+  if (max - min <= 1e-9 * Math.max(Math.abs(min), Math.abs(max))) {
     const pad = Math.abs(max) * 0.5 || 1
     min -= pad
     max += pad

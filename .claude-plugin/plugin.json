@@ -1,7 +1,7 @@
 {
   "name": "maestro",
   "displayName": "Maestro",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "description": "Learn any subject with Claude. It asks before it tells, draws figures in the desktop app chat that hide results until you answer, and brings ideas back for review on later days.",
   "author": { "name": "Maestro contributors" },
   "license": "MIT",

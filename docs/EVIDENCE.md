@@ -28,7 +28,7 @@ Effect sizes (d, g) are in standard deviations. Averages hide a lot: most of the
 | Recalling until correct, then again in three or more sessions on different days, raised exam scores by about 10% | "Learned" needs three separate days | [Rawson et al. 2013](https://doi.org/10.1007/s10648-013-9240-4), [educators' guide](https://www.unh.edu/teaching-learning-resource-hub/sites/default/files/media/2023-06/itow-successive-relearning-dunlosky-greve-badali-wissman-rawson.pdf) | Part (guide) |
 | Testing carries over to new situations (d = 0.40), but may not when practice is narrow. It's more likely with elaborated practice and good initial recall | Varied questions, "why", and one unfamiliar problem | [Pan & Rickard 2018](https://sc-pan.github.io/pdf/PR_2018.pdf) | Part |
 
-The review timing comes from [FSRS](https://github.com/open-spaced-repetition/ts-fsrs), an open-source scheduler. The exact rule (three days plus one unfamiliar problem) is **our judgement**, based on the studies above.
+The review timing comes from [FSRS](https://github.com/open-spaced-repetition/ts-fsrs), an open-source scheduler. The exact rule (three days, plus one unfamiliar problem on a later day than it was taught) is **our judgement**, based on the studies above.
 
 ## Understanding
 
@@ -59,7 +59,7 @@ The review timing comes from [FSRS](https://github.com/open-spaced-repetition/ts
 |---|---|---|---|
 | Feeling competent is the strongest predictor of self-driven motivation, then autonomy. Mostly correlational | Winnable steps, real choices, honest progress | [Bureau et al. 2022](https://pmc.ncbi.nlm.nih.gov/articles/PMC8935530) | Part |
 | Students felt they learned more from lectures, but scored higher after active learning | Judge by later tests, not by feel | [Deslauriers et al. 2019](https://kellymiller.scholars.harvard.edu/publications/measuring-actual-learning-versus-feeling-learning-response-being-actively) | Second-hand |
-| At scale, planning nudges raised early engagement in online courses but not completion | One quiet reminder at most. Reviews start at once and stay short | [Kizilcec et al. 2020](https://pmc.ncbi.nlm.nih.gov/articles/PMC7334459) | Full |
+| At scale, planning nudges raised early engagement in online courses but not completion | One quiet reminder a day at most, which can be turned off. Reviews start at once and stay short | [Kizilcec et al. 2020](https://pmc.ncbi.nlm.nih.gov/articles/PMC7334459) | Full |
 
 Aiming for about 80% right is a rule of thumb from classroom observation, popularised by [Rosenshine](https://www.innerdrive.co.uk/blog/guide-rosenshine-10-principles/). It isn't a precise target.
 
